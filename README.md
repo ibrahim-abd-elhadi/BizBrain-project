@@ -17,21 +17,103 @@ This is the lighter DEPI version of the Business Brain project. The SaaS platfor
 
 ---
 
+## Screenshots
+
+All data is synthetic.
+
+| Risk and insights | 14-day forecast with its 80% range |
+|---|---|
+| ![Risk and insights](docs/screenshots/01-risk-and-insights.png) | ![Forecast](docs/screenshots/02-forecast.png) |
+| **Morning briefing** | **Assistant in Arabic, proposing an order** |
+| ![Morning briefing](docs/screenshots/03-briefing-en.png) | ![Assistant in Arabic](docs/screenshots/04-assistant-arabic-proposal.png) |
+| **Manager approval** | **The draft PO in the ERP** |
+| ![Approve](docs/screenshots/05-approve.png) | ![ERP draft PO](docs/screenshots/06-erp-draft-po.png) |
+| **"Why?" explanation** | |
+| ![Why](docs/screenshots/07-why.png) | |
+
+---
+
+## How to run
+
+You need Docker with Compose v2, OpenSSL and a bash shell (Git Bash works on Windows). A Google Gemini API key is optional: without one, everything runs except the assistant, which shows "Assistant offline".
+
+**1. Configure.** Copy the settings file and replace every `change-me` in `.env`. Use URL-safe passwords (letters, digits, `-`, `_`, `.`).
+
+```bash
+cp .env.example .env
+```
+
+**2. Create the keys and secrets.** The ERP signs logins and the Brain's service token with an Ed25519 key. The `secrets/` folder is git-ignored.
+
+```bash
+mkdir -p secrets
+openssl genpkey -algorithm ed25519 -out secrets/erp_jwt_ed25519.pem
+openssl pkey -in secrets/erp_jwt_ed25519.pem -pubout -out secrets/erp_jwt_ed25519.pub.pem
+printf '%s' "<your Gemini API key>" > secrets/gemini_api_key   # or: : > secrets/gemini_api_key
+```
+
+**3. Start the ERP and load the synthetic data** (20 products, 90 closed days of sales).
+
+```bash
+docker compose up -d --build postgres erp-backend frontend
+docker compose exec -T erp-backend python -m erp.seed
+```
+
+**4. Issue the Brain's service token.** Do this before starting the Brain, because the Brain containers mount this file.
+
+```bash
+docker compose exec -T erp-backend python -m erp.service_token issue > secrets/brain_service_token
+```
+
+**5. Start the Brain and run its first night.**
+
+```bash
+docker compose up -d --build brain-worker brain-api frontend
+docker compose exec -T brain-worker brain-worker run sales-poll
+docker compose exec -T brain-worker brain-worker run end-of-day
+```
+
+**6. Open the app** at <http://localhost:8080> and sign in as `manager` with the `ERP_MANAGER_PASSWORD` from `.env`.
+
+### Useful commands
+
+| Command | What it does |
+|---|---|
+| `docker compose exec -T brain-worker brain-worker run <job>` | Runs a job now: `sales-poll`, `hourly-window` or `end-of-day` |
+| `docker compose exec -T erp-backend python -m erp.seed --reset` then `docker compose exec -T brain-worker brain-worker reset --yes` | Resets the demo data. Always reset both together, then run step 5's two jobs |
+| `docker compose exec -T postgres sh /docker-entrypoint-initdb.d/02-brain-api-role.sh` | Re-applies the `brain_api` read-only role. It is safe to run again, for example after changing its password |
+| `BRAIN_GEMINI_BASE_URL=http://127.0.0.1:9 docker compose up -d brain-api brain-worker` | Demo switch for offline mode. Run `docker compose up -d brain-api brain-worker` to go back online |
+| `docker compose run --rm -v "$PWD/eval-reports:/out" brain-worker eval-assistant --out /out` | Runs the assistant evaluation set (section 10) and saves the report. On Git Bash, put `MSYS_NO_PATHCONV=1` in front |
+
+### Tests
+
+```bash
+# from the repo root; the Python suites need Docker for testcontainers, but no Gemini key
+(cd erp-backend && pip install -e ".[test]" && pytest)
+(cd brain && pip install -e ".[test]" && pytest)
+(cd frontend && npm ci && npm test)   # Node 24
+```
+
+---
+
 ## 1. Architecture
 
-```
-                  +-----------------------------+
-   React app ---->|  ERP  (Python / FastAPI)    |----> erp_db
-       |          |  6 modules + Canonical API  |
-       |          +--------------^--------------+
-       |                         |  GET: poll sales, read product / stock / supplier / open POs
-       |                         |  POST: draft purchase order (only after approval)
-       |          +--------------+--------------+
-       +--------->|  Brain (Python / FastAPI)   |----> brain_db
-                  |  brain-api + brain-worker   |
-                  +--------------+--------------+
-                                 |
-                                 +----> Google Gemini (hosted LLM)
+```mermaid
+flowchart LR
+    M["Pharmacy manager<br/>(browser)"] --> FE["frontend<br/>React + nginx"]
+    FE -->|ERP screens| ERP["erp-backend<br/>FastAPI + Canonical API"]
+    FE -->|Brain screens, chat| API
+    subgraph Brain["Brain: one codebase, one image"]
+        API["brain-api<br/>FastAPI + LangGraph"]
+        W["brain-worker<br/>APScheduler jobs"]
+    end
+    W -->|"Canonical API: poll sales, read stock and open POs"| ERP
+    API -->|"Canonical API: draft PO after approval"| ERP
+    ERP --> EDB[("erp_db")]
+    W --> BDB[("brain_db")]
+    API -->|"read results, write proposals"| BDB
+    API -->|"chat, Why?"| G["Google Gemini"]
+    W -->|briefing| G
 ```
 
 ### Boundary rules
@@ -178,7 +260,7 @@ order  = raw rounded up to pack_multiple, capped at max_order_qty
 
 - **Grounding rule (D-18):** every number comes from Brain code or ERP data, never from the LLM. The LLM may only phrase numbers that code has already computed.
 - **Offline mode (D-17):** if Gemini can't be reached, the chat shows "Assistant offline" and explanations fall back to templates. Forecasting, risk, recommendations and rule-built proposals keep working. The morning briefing isn't available while Gemini is unreachable; its place shows "Assistant offline".
-- **LLM:** Google Gemini. The model ID is configurable (for example `gemini-2.5-flash`).
+- **LLM:** Google Gemini through `google-genai`. The model ID is configurable; the default is `gemini-3.5-flash-lite`, the fastest model in the live checks.
 
 ### 4.7 Default parameters
 
@@ -219,7 +301,9 @@ One app with these screens:
 | Databases | PostgreSQL: one container, two databases (`erp_db`, `brain_db`) |
 | Forecasting | Seasonal-naive baseline, LightGBM |
 | Agent | LangGraph |
-| LLM | Google Gemini (configurable model ID) |
+| LLM | Google Gemini (configurable model ID, default `gemini-3.5-flash-lite`) |
+| Main libraries | SQLAlchemy 2.1 + Alembic, Pydantic, PyJWT (Ed25519), APScheduler, LightGBM 4.7, LangGraph 1.2, google-genai 2.34; React 19, Ant Design 6, Recharts 3, Vite |
+| Tests | pytest with testcontainers (real PostgreSQL), Vitest |
 | Frontend | React |
 | Running it | Docker Compose on one machine |
 
@@ -249,21 +333,25 @@ These are cut from the main plan:
 
 ---
 
-## 8. Still to decide in the spec and plan (Spec Kit)
+## 8. Decisions made in the spec and plan
 
-None of these were decided while scoping:
+These were open when the project was scoped. They were settled during the specification and planning of each feature:
 
-- When the ERP marks a business day `closed`.
-- The exact CSV column names, and how many products the synthetic dataset has.
-- The login token mechanism, how `brain-api` verifies a signed-in manager, and the format of the Brain's service credential for the ERP.
-- The LightGBM feature set for 90 days of history.
-- When an anomaly counts as "high" (severity tiers).
-- The `brain_db` and `erp_db` table lists.
-- Library choices beyond section 6: ORM and migrations, job scheduler, Gemini client library, React tooling, test tools, and support libraries the fixed stack needs to run (for example the ASGI server and database driver).
-- Main-plan rules this scoping didn't cover:
-  - at most one live proposal per recommendation (D-30)
-  - a fresh approval round after a failed execution (D-43)
-  - separate least-privilege roles for `brain-api` and `brain-worker` inside `brain_db` (D-45)
+| Question | Decision |
+|---|---|
+| When is a business day `closed`? | Automatically at 00:00 Africa/Cairo, when the next day starts. Upload CSV accepts rows for today only |
+| Synthetic dataset | 20 products, their suppliers and 90 closed days of sales, from a fixed random seed |
+| CSV columns | A header row of exactly `business_date`, `product_id`, `units_sold`, `units_returned` |
+| Manager login | The ERP issues a signed Ed25519 bearer token (audience `bizbrain`). `brain-api` verifies it with the ERP's public key, so one sign-in serves both |
+| Brain service credential | A signed service token the ERP issues once with a command. Scopes `canonical:read` and `canonical:po:create_draft`, audience `bizbrain-canonical`, valid 90 days |
+| LightGBM features | One global "direct" multi-horizon model: product, weekday, horizon, last week's same weekday, 4-week weekday mean, 7-day mean, 28-day std dev and level, with the target scaled per product |
+| Anomaly severity | Only a spike with z ≥ 4 is "high" and raises risk one level. A drop with z ≤ −4 is recorded and shown but never changes risk |
+| Database roles (D-45) | `brain-worker` owns the Brain's tables; `brain-api` has its own login that reads the result tables and may write only proposals and kept "Why?" texts |
+| Live proposals (D-30) | At most one live proposal (awaiting approval or uncertain) per product, enforced by the database |
+| After a failed execution (D-43) | "Failed" is final. The manager creates a new proposal, with a new UUID and a fresh approval |
+| ERP timeout on a draft PO | One attempt, then "uncertain" with Send again. Every retry is the manager's choice and reuses the same idempotency key |
+| Chat history | Not stored. A conversation lives only in the open page |
+| Libraries | Section 6 |
 
 ## 9. Known limits
 
@@ -272,3 +360,21 @@ None of these were decided while scoping:
 - **No yearly seasonality:** 90 days of history can't capture it.
 - **Synthetic results:** every result comes from synthetic data.
 - The grounding guard checks that every number in an answer comes from the data, not that it carries the right label; data cards show the labeled figures.
+
+---
+
+## 10. Evaluation and tests
+
+**Assistant evaluation.** `brain-worker eval-assistant` asks the assistant 10 fixed questions (5 English, 5 Arabic) against the live data and checks each answer automatically: every number grounded in tool results, the reply in the question's language, the right tools called, no unexpected side effects, and the expected products and figures present.
+
+Measured on 18 November 2026 with `gemini-3.5-flash-lite`, English half: **4 of 5 passed, 5 of 5 grounded**, 2.0 to 4.6 s per question. The one failure (E01) named every high-risk product correctly but left out their days of cover and order quantities, which its check requires.
+
+**Automated tests.** The ERP, the Brain and the frontend have their own suites. The Brain's suite runs with no network and no Gemini key, using a scripted stand-in model, so it also tests offline mode and the grounding guard.
+
+---
+
+## 11. Future work
+
+- **Token use:** log the tokens of every model call, then cut them by returning smaller tool results, a shorter product list in the prompt, context caching and fewer tool rounds. Today one chat turn uses roughly 7,000 to 10,000 tokens.
+- **More LLM providers:** one adapter interface for Gemini, OpenAI, Anthropic and OpenAI-compatible hosts such as Groq, with only models that pass the evaluation set offered.
+- **What this DEPI version cut** (section 7): multi-tenancy, the nightly reconcile, proposal expiry, the audit and LLM usage logs, and stored chat history.
