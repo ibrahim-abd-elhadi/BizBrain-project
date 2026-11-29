@@ -4,8 +4,8 @@
 rolled back at the end, so A08's proposal never stays. Every question is checked for grounding,
 language, required tools and side effects (no ERP POST at all; a proposal only for A08), then its
 own checks. `brain-worker eval-assistant` writes the result as a dated Markdown report (and JSON):
-a report for the presentation, not a test that fails the build. It holds questions, replies and
-checks only: no key, no token, no prompt text.
+a report for the presentation, not a test that fails the build. It holds questions, replies,
+checks and the model's token counts only: no key, no service token, no prompt text.
 """
 
 import json
@@ -24,12 +24,13 @@ from sqlalchemy.orm import Session
 from brain.assistant.evalset import QUESTIONS, Run
 from brain.assistant.graph import run_turn
 from brain.assistant.language import is_language
-from brain.assistant.model import LanguageModel
+from brain.assistant.model import LanguageModel, Usage
 from brain.canonical.client import CanonicalClient
 from brain.config import Settings
 from brain.models import Proposal, ProposalLiveProduct
 
 LIVE_P003_WARNING = "P003 already has a live proposal; A08 checks the pending link instead"
+TOKEN_FIELDS = ("model_calls", "input_tokens", "output_tokens", "total_tokens")
 
 
 @dataclass
@@ -46,6 +47,12 @@ class QuestionResult:
     checks: list[tuple[str, bool, str]] = field(default_factory=list)
     seconds: float = 0.0
     date: str = ""  # when this question ran (UTC), so merged parts keep each answer's date
+    # Answered model calls and their tokens (usage_metadata); None in reports made before they
+    # were counted, so a merge with such a part says how many questions were measured.
+    model_calls: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
 
     @property
     def passed(self) -> bool:
@@ -82,6 +89,19 @@ class EvalRun:
     @property
     def total_seconds(self) -> float:
         return sum(r.seconds for r in self.results)
+
+    @property
+    def measured(self) -> list[QuestionResult]:
+        """The questions with token counts."""
+        return [r for r in self.results if r.total_tokens is not None]
+
+    def token_totals(self) -> dict[str, int]:
+        return {key: sum(getattr(r, key) or 0 for r in self.measured) for key in TOKEN_FIELDS}
+
+    def token_averages(self) -> dict[str, float]:
+        """Per question, over the measured questions (0 when none were)."""
+        count = len(self.measured)
+        return {k: round(v / count, 1) if count else 0.0 for k, v in self.token_totals().items()}
 
 
 @contextmanager
@@ -152,6 +172,7 @@ def run_evaluation(
                             {"role": "assistant", "text": turn.reply, "language": turn.language}
                         )
                 seconds = time.perf_counter() - clock_start
+                usage = sum((t.usage for t in turns), Usage())
                 session.flush()
                 replies = [t.reply for t in turns]
                 tools = [f["name"] for t in turns for f in t.facts]
@@ -167,6 +188,10 @@ def run_evaluation(
                     offline_reasons=[t.offline_reason for t in turns if t.offline_reason],
                     seconds=round(seconds, 2),
                     date=now_utc().isoformat(),
+                    model_calls=usage.calls,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    total_tokens=usage.total_tokens,
                 )
                 if "rate_limited" in result.offline_reasons:
                     stopped = "rate_limited"
@@ -264,6 +289,7 @@ def markdown(run: EvalRun) -> str:
         ),
         "",
     ]
+    lines += _token_table(run)
     for r in run.results:
         lines += [f"## {r.id} ({r.language}): {'✅ passed' if r.passed else '❌ failed'}", ""]
         for n, (turn, reply) in enumerate(zip(r.turns, r.replies, strict=False), start=1):
@@ -283,6 +309,12 @@ def markdown(run: EvalRun) -> str:
                 else ""
             ),
             f"- Time: {r.seconds:.2f} s",
+            (
+                f"- Model calls: {r.model_calls}; tokens: input {r.input_tokens:,}, "
+                f"output {r.output_tokens:,}, total {r.total_tokens:,}"
+            )
+            if r.total_tokens is not None
+            else "- Model calls and tokens: not measured (an older report)",
             "",
             "| Check | Result | Detail |",
             "|---|---|---|",
@@ -292,6 +324,38 @@ def markdown(run: EvalRun) -> str:
         ]
         lines.append("")
     return "\n".join(lines)
+
+
+def _token_table(run: EvalRun) -> list[str]:
+    totals, averages = run.token_totals(), run.token_averages()
+    lines = [
+        "| Tokens | Model calls | Input tokens | Output tokens | Total tokens |",
+        "|---|---|---|---|---|",
+        "| Total | " + " | ".join(f"{totals[k]:,}" for k in TOKEN_FIELDS) + " |",
+        "| Average per question | "
+        + " | ".join(f"{averages[k]:,.1f}" for k in TOKEN_FIELDS)
+        + " |",
+        "",
+        (
+            "Token counts are the model's own (`usage_metadata`); output tokens include thinking "
+            "tokens."
+        ),
+    ]
+    if len(run.measured) != len(run.results):
+        lines.append(
+            f"Measured for {len(run.measured)} of {len(run.results)} questions (older parts have "
+            "no counts); the average is over those."
+        )
+    return [*lines, ""]
+
+
+def _token_line(run: EvalRun) -> str:
+    totals, averages = run.token_totals(), run.token_averages()
+    return (
+        f"calls={totals['model_calls']} tokens={totals['total_tokens']} "
+        f"(in={totals['input_tokens']} out={totals['output_tokens']}) "
+        f"avg_tokens={averages['total_tokens']:.1f} measured={len(run.measured)}/{len(run.results)}"
+    )
 
 
 def write_report(run: EvalRun, out_dir: Path) -> tuple[Path, Path]:
@@ -314,6 +378,11 @@ def write_report(run: EvalRun, out_dir: Path) -> tuple[Path, Path]:
         "stopped": run.stopped,
         "not_run": run.not_run,
         "parts": run.parts,
+        "tokens": {
+            "measured_questions": len(run.measured),
+            **run.token_totals(),
+            "average_per_question": run.token_averages(),
+        },
         "results": [{**asdict(r), "passed": r.passed, "grounded": r.grounded} for r in run.results],
     }
     js.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
@@ -372,7 +441,7 @@ def merge(paths: list[str], out: str) -> int:
     print(
         f"eval-assistant merged {len(parts)} parts model={run.model_id} "
         f"passed={run.passed}/{len(run.results)} grounded={run.grounded}/{len(run.results)} "
-        f"not_run={','.join(run.not_run) or 'none'} report={md}",
+        f"not_run={','.join(run.not_run) or 'none'} {_token_line(run)} report={md}",
         flush=True,
     )
     return 0
@@ -419,6 +488,7 @@ def main(out: str, only: list[str] | None, merge_paths: list[str] | None = None)
     print(
         f"eval-assistant model={run.model_id} passed={run.passed}/{len(run.results)} "
         f"grounded={run.grounded}/{len(run.results)} total={run.total_seconds:.1f}s "
+        f"{_token_line(run)} "
         + (f"stopped: {run.stopped} " if run.stopped else "")
         + f"report={md}",
         flush=True,

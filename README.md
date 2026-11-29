@@ -367,9 +367,11 @@ These were open when the project was scoped. They were settled during the specif
 
 **Assistant evaluation.** `brain-worker eval-assistant` asks the assistant 10 fixed questions (5 English, 5 Arabic) against the live data and checks each answer automatically: every number grounded in tool results, the reply in the question's language, the right tools called, no unexpected side effects, and the expected products and figures present.
 
-Measured on 18 November 2026 with `gemini-3.5-flash-lite`, English half: **4 of 5 passed, 5 of 5 grounded**, 2.0 to 4.6 s per question. The one failure (E01) named every high-risk product correctly but left out their days of cover and order quantities, which its check requires.
+Measured on 29 November 2026 with `gemini-3.5-flash-lite` (both halves on the same night, merged into one report): **7 of 10 passed, 10 of 10 grounded**, 1.7 s median per question. Every answer kept to the data; the three failures left out a figure their check asks for: the days of cover and order in a follow-up (A03), the quantity in a proposal reply (A08) and the supplier in "Should I order P003?" (E07).
 
-**Automated tests.** The ERP, the Brain and the frontend have their own suites. The Brain's suite runs with no network and no Gemini key, using a scripted stand-in model, so it also tests offline mode and the grounding guard.
+The report also counts tokens from Gemini's own usage figures: 21 model calls and 50,156 tokens for the 10 questions, an average of **5,016 tokens per question** (4,740 input, 276 output, including thinking).
+
+**Automated tests.** The ERP, the Brain and the frontend have their own suites: **311 ERP tests, 587 Brain tests and 76 frontend tests**, all passing. The Brain's suite runs with no network and no Gemini key, using a scripted stand-in model, so it also tests offline mode and the grounding guard.
 
 ---
 

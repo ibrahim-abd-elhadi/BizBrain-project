@@ -17,8 +17,9 @@ from typing import Any
 CANARY_KEY = "test-canary-key-7f3a"
 
 
-def text(value: str) -> dict[str, Any]:
-    return {
+def text(value: str, usage: dict[str, int] | None = None) -> dict[str, Any]:
+    """A text answer; `usage` is Gemini's usageMetadata (promptTokenCount, ...), if any."""
+    answer = {
         "status": 200,
         "json": {
             "candidates": [
@@ -30,6 +31,9 @@ def text(value: str) -> dict[str, Any]:
             ]
         },
     }
+    if usage:
+        answer["json"]["usageMetadata"] = usage
+    return answer
 
 
 def function_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -72,8 +76,11 @@ def error(status: int, google_status: str = "", reason: str = "") -> dict[str, A
     }
 
 
-def empty() -> dict[str, Any]:
-    return {"status": 200, "json": {"candidates": []}}
+def empty(usage: dict[str, int] | None = None) -> dict[str, Any]:
+    answer: dict[str, Any] = {"status": 200, "json": {"candidates": []}}
+    if usage:
+        answer["json"]["usageMetadata"] = usage
+    return answer
 
 
 def safety() -> dict[str, Any]:

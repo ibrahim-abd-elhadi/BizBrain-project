@@ -23,7 +23,14 @@ from brain import clock
 from brain.assistant import availability
 from brain.assistant.grounding import Allowed, check
 from brain.assistant.language import Language, detect, is_language
-from brain.assistant.model import LanguageModel, ModelUnavailable, ModelUnusable, ToolCall
+from brain.assistant.model import (
+    ONE_CALL,
+    LanguageModel,
+    ModelUnavailable,
+    ModelUnusable,
+    ToolCall,
+    Usage,
+)
 from brain.assistant.tools import (
     TOOL_SPECS,
     TurnContext,
@@ -129,6 +136,7 @@ class Turn:
     previous_language: Language | None = None
     extra_texts: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)  # product and supplier names (language rule)
+    usage: Usage = field(default_factory=Usage)  # this turn's answered model calls and tokens
 
     def system(self, language: str) -> str:
         note = (
@@ -166,8 +174,10 @@ def _agent(state: TurnState, runtime: Runtime[Turn]) -> TurnState:
             tools=TOOL_SPECS,
             timeout_s=min(turn.settings.chat_call_timeout_seconds, remaining),
         )
-    except ModelUnusable:
+    except ModelUnusable as exc:
+        turn.usage += exc.usage or ONE_CALL
         return {"pending": [], "text": None}
+    turn.usage += answer.usage or ONE_CALL
     contents = [*state["contents"], {"role": "model_raw", "raw": answer.raw}]
     return {"contents": contents, "pending": list(answer.tool_calls), "text": answer.text}
 
@@ -284,6 +294,7 @@ class TurnResult:
     facts: list[dict[str, Any]]
     attempts: int = 0  # grounding checks made (1 or 2); 0 when offline before any reply
     unsupported: list[str] = field(default_factory=list)  # the last failed check's values
+    usage: Usage = field(default_factory=Usage)  # answered model calls and their tokens
 
 
 def run_turn(
@@ -332,7 +343,14 @@ def run_turn(
     except ModelUnavailable as exc:
         availability.record(exc.reason)
         return TurnResult(
-            "offline", language, None, ctx.proposal, ctx.refusal, exc.reason, ctx.facts
+            "offline",
+            language,
+            None,
+            ctx.proposal,
+            ctx.refusal,
+            exc.reason,
+            ctx.facts,
+            usage=turn.usage,
         )
     finally:
         ctx.close()
@@ -348,4 +366,5 @@ def run_turn(
         ctx.facts,
         attempts=final.get("attempts", 0) + (1 if answered else 0),
         unsupported=[] if answered else list(final.get("unsupported", [])),
+        usage=turn.usage,
     )

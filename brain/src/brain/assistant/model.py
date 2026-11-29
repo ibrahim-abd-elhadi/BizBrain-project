@@ -47,8 +47,36 @@ class ModelUnavailable(Exception):
         self.reason = reason
 
 
+@dataclass(frozen=True)
+class Usage:
+    """Token counts of answered model calls, as the provider reports them (`usage_metadata`).
+    Measurement only, for the evaluation report: `output_tokens` includes thinking tokens, and
+    `total_tokens` is the provider's own total. A call without counts adds a call and no tokens."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+    def __add__(self, other: "Usage") -> "Usage":
+        return Usage(
+            self.calls + other.calls,
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+            self.total_tokens + other.total_tokens,
+        )
+
+
+ONE_CALL = Usage(calls=1)
+
+
 class ModelUnusable(Exception):
-    """The model answered with nothing usable (no text and no tool call, or a blocked answer)."""
+    """The model answered with nothing usable (no text and no tool call, or a blocked answer).
+    `usage` is that answer's token count (it was still a call)."""
+
+    def __init__(self, usage: Usage | None = None) -> None:
+        super().__init__("the model's answer had no text and no tool call")
+        self.usage = usage
 
 
 @dataclass(frozen=True)
@@ -72,6 +100,7 @@ class ModelTurn:
     text: str | None
     tool_calls: list[ToolCall]
     raw: Any = None
+    usage: Usage | None = None  # None: the model reported no counts (counted as one call)
 
 
 class LanguageModel(Protocol):
@@ -217,10 +246,24 @@ def _contents(contents: list[dict[str, Any]]) -> list[Any]:
     return out
 
 
+def _usage(response: Any) -> Usage:
+    """One call's token counts from the response's `usage_metadata` (zeros where missing)."""
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return ONE_CALL
+    prompt = int(getattr(meta, "prompt_token_count", None) or 0)
+    output = int(getattr(meta, "candidates_token_count", None) or 0) + int(
+        getattr(meta, "thoughts_token_count", None) or 0
+    )
+    total = int(getattr(meta, "total_token_count", None) or 0) or prompt + output
+    return Usage(calls=1, input_tokens=prompt, output_tokens=output, total_tokens=total)
+
+
 def _turn(response: Any) -> ModelTurn:
+    usage = _usage(response)
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
-        raise ModelUnusable()
+        raise ModelUnusable(usage)
     content = candidates[0].content
     parts = list(content.parts or []) if content is not None else []
     calls = [
@@ -229,11 +272,11 @@ def _turn(response: Any) -> ModelTurn:
         if p.function_call is not None
     ]
     if calls:
-        return ModelTurn(text=None, tool_calls=calls, raw=content)
+        return ModelTurn(text=None, tool_calls=calls, raw=content, usage=usage)
     text = "".join(p.text for p in parts if p.text and not p.thought).strip()
     if not text:
-        raise ModelUnusable()
-    return ModelTurn(text=text, tool_calls=[], raw=content)
+        raise ModelUnusable(usage)
+    return ModelTurn(text=text, tool_calls=[], raw=content, usage=usage)
 
 
 class GeminiModel:
