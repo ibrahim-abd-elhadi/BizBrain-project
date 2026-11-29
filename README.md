@@ -377,6 +377,6 @@ The report also counts tokens from Gemini's own usage figures: 21 model calls an
 
 ## 11. Future work
 
-- **Token use:** log the tokens of every model call, then cut them by returning smaller tool results, a shorter product list in the prompt, context caching and fewer tool rounds. Today one chat turn uses roughly 7,000 to 10,000 tokens.
+- **Token use:** the evaluation already counts tokens (about 5,000 per question, mostly input). Next: log them for every live chat turn, then cut them with smaller tool results, a shorter product list in the prompt, context caching and fewer tool rounds.
 - **More LLM providers:** one adapter interface for Gemini, OpenAI, Anthropic and OpenAI-compatible hosts such as Groq, with only models that pass the evaluation set offered.
 - **What this DEPI version cut** (section 7): multi-tenancy, the nightly reconcile, proposal expiry, the audit and LLM usage logs, and stored chat history.
