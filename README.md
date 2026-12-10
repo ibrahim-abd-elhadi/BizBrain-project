@@ -13,6 +13,12 @@ This is the lighter DEPI version of the Business Brain project. The SaaS platfor
 - **Deadline:** 2 December 2026
 - **Data:** synthetic only, and every result is labeled synthetic
 
+## Highlights
+
+- **974 automated tests**, all passing: 311 ERP, 587 Brain and 76 frontend.
+- **Assistant evaluation** (29 November 2026): 10 of 10 answers grounded in the data, 7 of 10 passed every check, 1.7 s median per question.
+- **Human approval:** the Brain only proposes purchase orders, and nothing is written to the ERP until the manager approves it.
+
 > Decision IDs such as `D-21` refer to `docs/BLUEPRINT_FINAL.md` in the main Business Brain project. That file isn't in this repo. This README only uses the decisions that carry over to the DEPI version.
 
 ---
