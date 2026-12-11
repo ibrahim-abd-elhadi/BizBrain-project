@@ -13,7 +13,7 @@ from datetime import date
 
 import pytest
 from sqlalchemy import create_engine, pool, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.orm import Session
 from testcontainers.community.postgres import PostgresContainer
 
@@ -70,7 +70,9 @@ def test_a_transaction_past_the_limit_never_commits(db: Session, catalog: None) 
             )
             session.flush()
             time.sleep(2)  # idle time inside the transaction counts
-            with pytest.raises(OperationalError):
+            # Postgres ends the connection; depending on timing the driver reports it as an
+            # OperationalError or as an InternalError (TransactionTimeout). Either way nothing commits.
+            with pytest.raises((OperationalError, InternalError)):
                 session.commit()
         finally:
             session.close()
