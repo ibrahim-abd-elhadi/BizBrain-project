@@ -1,5 +1,7 @@
 # BizBrain: an AI Brain for a Pharmacy ERP (DEPI graduation project)
 
+[![tests](https://github.com/ibrahim-abd-elhadi/BizBrain-project/actions/workflows/tests.yml/badge.svg)](https://github.com/ibrahim-abd-elhadi/BizBrain-project/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 BizBrain is a small pharmacy ERP plus a separate AI "Brain". The Brain forecasts demand, flags stock-out risk, recommends purchase orders, writes a morning briefing, and lets the pharmacy manager chat with an agent that can propose purchase orders. Nothing is written to the ERP until the manager approves it.
 
 This is the lighter DEPI version of the Business Brain project. The SaaS platform is cut. These stay:
@@ -386,3 +388,7 @@ The report also counts tokens from Gemini's own usage figures: 21 model calls an
 - **Token use:** the evaluation already counts tokens (about 5,000 per question, mostly input). Next: log them for every live chat turn, then cut them with smaller tool results, a shorter product list in the prompt, context caching and fewer tool rounds.
 - **More LLM providers:** one adapter interface for Gemini, OpenAI, Anthropic and OpenAI-compatible hosts such as Groq, with only models that pass the evaluation set offered.
 - **What this DEPI version cut** (section 7): multi-tenancy, the nightly reconcile, proposal expiry, the audit and LLM usage logs, and stored chat history.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
